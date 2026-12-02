@@ -489,7 +489,7 @@ plan 在目标卡本地 build（470MB，5 分钟）。服务：HTTP 18901，与 
 
 ## 7. Windows RTX 3080 Ti 12GB · DET0308（2026-12-02）
 
-**TF32 通过现场验收，生产仍运行 torch。** 在 120 张 11 月历史产线图上，TF32 与 torch 的检出数有 117 张一致，匹配框平均置信度绝对差为 2.5‰，平均 IoU 为 0.9931。同场客户端往返 p50 从 116.1 降到 101.5 ms（−12.6%），p95 从 141.3 降到 122.5 ms。FP16 精度未对齐。
+**推荐部署 TF32 FP32 plan，2026-12-02 现场生产仍运行 torch。** 两种 plan 均由同一份 fresh ONNX 在目标卡构建。TF32 FP32 允许 TensorRT 对适用算子使用 TF32，strict FP32 关闭 TF32，作为精度对照。TF32 FP32 在 120 张 11 月历史产线图上通过验收，同场客户端往返 p50 降低 12.6%，p95 降低 13.3%。FP16 精度未对齐。
 
 ### 精度对齐与验收
 
@@ -509,7 +509,7 @@ plan 在目标卡本地 build（470MB，5 分钟）。服务：HTTP 18901，与 
 
 原报告 §3.2 统计一次请求从客户端发出到收到预测结果的总耗时，覆盖读图、解码、预处理、引擎前向、检测头解码和 HTTP 往返。
 
-| 客户端往返指标 | TF32 | strict FP32 | torch（与 TF32 同轮） |
+| 客户端往返指标 | TF32 FP32 | strict FP32 | torch（与 TF32 同轮） |
 |---|---:|---:|---:|
 | p50 | 101.5 ms | 117.5 ms | 116.1 ms |
 | 平均值 | 107.8 ms | 118.4 ms | 119.6 ms |
@@ -528,13 +528,19 @@ strict FP32 单独一轮的 torch p50 为 103.7 ms，见上方精度对拍表。
 | 2 | 12.43 | 152.0 ms |
 | 4 | 12.99 | 305.7 ms |
 
-单并发时，引擎 p50 为 70.4 ms，检测头平均耗时 9.3 ms。双并发比单并发多处理约 62% 的请求，单请求 p50 增加 48.4 ms。四并发的吞吐仅再增 0.56 req/s。
+TF32 FP32 单并发时，引擎 p50 为 70.4 ms，检测头平均耗时 9.3 ms。现场估算 HTTP、读图解码、预处理和主机到显卡的数据传输合计约 20 ms。双并发比单并发多处理约 62% 的请求，单请求 p50 增加 48.4 ms。四并发的吞吐仅再增 0.56 req/s。压测期间 GPU 利用率为 82%–95%，功耗约 320 W（上限 350 W）。
 
 ### 现场复跑、切换与回滚
 
 以下文件位于 3080 Ti 现场 Windows 机器。平台从 `D:\magic_fox_ai_10_31\resources\backend` 启动 `ml_main.py`，生产端口是 18900。2026-12-02 的验证使用独立的 18990 端口。
 
-1. **构建。** 现场脚本 `%TEMP%\fresh_export5.py` 生成 `trt_models\18fa2b05_2048x2048_fresh.onnx`，`%TEMP%\build_tf32.py` 在目标卡构建 `18fa2b05_2048x2048_fresh_fp32_tf32.plan`。该机在 WDDM 下同时承担显示输出，构建时需留足显存。
+| 用途 | 现场脚本（位于 `%TEMP%`） | 产物（位于 backend 下的 `trt_models`） |
+|---|---|---|
+| 共用 ONNX | `fresh_export5.py` | `18fa2b05_2048x2048_fresh.onnx`（opset 17，196 MB） |
+| TF32 FP32，部署候选 | `build_tf32.py` | `18fa2b05_2048x2048_fresh_fp32_tf32.plan`（现场构建 57.7 s） |
+| strict FP32，精度对照 | `build_fresh_plans.py` | `18fa2b05_2048x2048_fresh_fp32.plan` |
+
+1. **构建。** 在目标卡用上表对应脚本构建 plan。该机在 WDDM 下同时承担显示输出，现场记录桌面应用占用约 3–4 GB 显存，构建前应先释放测试通道占用的显存。
 2. **复跑。** 在 Windows CMD 中启动测试服务：
 
    ```bat
@@ -544,6 +550,16 @@ strict FP32 单独一轮的 torch p50 为 103.7 ms，见上方精度对拍表。
    python.exe trt_service_det0308.py
    ```
 
-   核对 `trt_service.log` 中的 `SERVE_READY` 和实际 plan 路径。在现场桌面“丢图log”目录运行对拍脚本，以同一批 120 张图、阈值 0.3 和生产 torch 对照，按上表的两项门槛验收。吞吐脚本为同目录的 `bench_throughput.py`。
+   核对 `trt_service.log` 中的 `SERVE_READY` 和实际 plan 路径。在第二个 CMD 中运行现场 A/B 脚本，输入 11 月历史图目录。同一轮使用相同的 120 张图、阈值 0.3，与生产 torch 对照：
+
+   ```bat
+   cd /d "%USERPROFILE%\Desktop\丢图log"
+   set /p "IMAGE_ROOT=请输入现场历史图目录: "
+   "D:\magic_fox_ai_10_31\resources\backend\python.exe" ab_test_fp16.py 120 "%IMAGE_ROOT%"
+   ```
+
+   对拍脚本沿用现场文件名，引擎精度由服务启动时加载的 plan 决定。复测 strict FP32 时，将 `TRT_PLAN` 换成表中 strict FP32 文件，重启 18990 并使用同一图集。各轮汇总保存在现场的 `ab_fresh_*.log`。双并发吞吐抽测可在同目录运行 `bench_throughput.py 2 25`（2 个 worker，各 25 个请求）。
 3. **切换。** 待业务确认阈值边缘框的差异可接受，在 backend 目录将 `ml_main.py.trt.bak_20261202` 中的默认 plan 改为上面的 TF32 文件，确认 `ml_main.py.torch.bak` 可用于回滚，再执行 `copy /y ml_main.py.trt.bak_20261202 ml_main.py` 并由平台重启后端。检查 `http://127.0.0.1:18900/health`、启动日志中的实际 plan 路径，以及一张业务图的预测结果。
 4. **回滚。** 在 backend 执行 `copy /y ml_main.py.torch.bak ml_main.py`，由平台重启后端，确认 18900 恢复 torch 预测。现场报告记录时尚未切换生产。
+
+切换后可用 `backend\trt_latency.log` 对照逐请求的 `cost_ms`、`engine_ms`、`head_ms`、检出数和错误。平台侧用 `infer_latency_tailer.py` 记录 `http_roundtrip` 与 `infer_total`，按一个班次观察打分、丢图率和往返延迟。
