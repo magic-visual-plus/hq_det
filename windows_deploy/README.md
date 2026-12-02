@@ -1,8 +1,6 @@
 # TRT 部署手册（Windows 平台机器 · 可复用流程）
 
-> 适用：magic_fox_ai 平台机器（Windows）+ NVIDIA 独立显卡（已在 3090 24G
-> 验证；3080/4080 同流程）。目标：把 hq_det 的 DINO/Swin 检测模型以
-> TensorRT fp16 服务化，精度与原生 torch 等价、速度 1.4~1.65x。
+> 下文以 RTX 3090 24GB 的 FP16 服务为例。RTX 3080 Ti 12GB 的 DET0308 使用重新导出的 ONNX 和开启 TF32 的 FP32 plan，测试端口为 18990。该机的精度门槛、并发实测、生产切换与回滚见[部署指南 §7](../TRT_DEPLOY.md#det0308-3080ti)。
 >
 > 单机部署耗时约 **30~40 分钟**（其中 plan 构建 2~7 分钟）。
 
@@ -133,7 +131,7 @@ model = mng.model(model_id="swin_l_trt")
 | Windows 装 TRT | 顶层 tensorrt-cu12 只有 Linux sdist | 只装 bindings+libs wheel + shim |
 | bindings 对 py 版本上限 | `_PyThreadState_UncheckedGet` 报错 | 用 py3.10/3.12 |
 | 精度漂移 0.04 量级 | 与 torch 服务对比分数差大、数量差多 | 预处理没对齐：GaussianBlur + 非方形图 pad（不是 fp16 问题，fp32 复测同漂移即可证实） |
-| b1 引擎多线程压测 | 请求排队直至超时 | 压测/服务一律单并发 |
+| 3090 示例服务的 b1 引擎多线程压测 | 请求排队直至超时 | 该服务按单并发复测。3080 Ti 的 DET0308 服务用 GPU 锁串行推理，客户端双并发可重叠解码和预处理 |
 | 中文的 cv2.imread | Windows OpenCV 打不开非 ASCII 路径 | `open(path,'rb')` + `cv2.imdecode` |
 | 分离启动静默失败 | Start-Process 后进程消失 | 前台窗口跑，或计划任务 |
 | 检出坐标 | 平台 batch_predict 的 Point 含 x,y,w,h | 对拍脚本 IoU 按 x,y,w,h 口径算（勿用 xyxy） |
