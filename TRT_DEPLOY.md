@@ -439,12 +439,16 @@ plan 在目标卡本地 build（470MB，5 分钟）。服务：HTTP 18901，与 
 
 ### Windows 3090 性能（5120×5120 产线图，阈值 0.3，200 张业务图，管线对齐后）
 
+下表对应 **Swin-L、batch=1**。3090 上的 Swin-T 仅有 §3 的 Linux torch eager 前向记录（77.5 ms），Windows torch 服务的客户端往返 p50/p90 待测。
+
 | 指标 | TRT fp16 b1 | 平台 torch eager b1 |
 |---|---|---|
-| 端到端 p50 | **252ms** | 293ms（TRT 快 1.4x） |
+| 端到端 p50 | **252ms** | 293ms（TRT 延迟低 14.0%） |
 | 端到端 p90 | 265ms | 310ms |
-| 纯推理 p50 | **198ms**（std 20，与 Linux 3090 的 199.5ms 一致） | ~370ms |
+| 纯推理 p50 | **198ms**（std 20，Linux 3090 同模型引擎为 199.5ms） | 此轮无单列值 |
 | 吞吐 | ~3.9 req/s | ~3.4 req/s |
+
+**Windows 与 Linux 的 3090 对照。** Swin-L 的 TRT FP16 引擎 p50 分别为 198 ms 和 199.5 ms，相差约 0.8%。torch 记录的测试路径不同：早期 Windows 参考服务用 PyTorch 实现可变形注意力，`HQDINO.predict` 耗时 369 ms，那轮服务往返 p50 为 399 ms；Linux 的 304.4 ms 是原生 mmcv CUDA 算子路径的模型前向。上表 293 ms 来自后续的 Windows 平台服务。仓库缺少同模型、同接口的 Linux torch 服务往返数据，无法量化操作系统对端到端延迟的影响。[早期 Windows 测试记录](https://github.com/magic-visual-plus/hq_det/commit/3a8cbe00b98f2a2fc85f508fa049a77594049496)
 
 耗时构成（TRT）：引擎 199ms + head 解码 3ms + base64/HTTP ~55ms。
 同机调用改传 `local_file` 路径可省 base64 开销（~90ms → 总 ~230ms）。
@@ -518,6 +522,16 @@ plan 在目标卡本地 build（470MB，5 分钟）。服务：HTTP 18901，与 
 
 strict FP32 单独一轮的 torch p50 为 103.7 ms，见上方精度对拍表。
 
+与 §6 的 Windows RTX 3090 torch 服务相比，3080 Ti 上两种 FP32 方案的单张端到端 p50 如下。两套服务分别使用 DET0308 Swin-T（每轮 120 张）和 Swin-L（200 张），图集也不同，因此这组数据只能比较各自业务负载下的响应时间。
+
+| 服务 | 客户端往返 p50 | 相对 3090 torch 的延迟降幅 |
+|---|---:|---:|
+| RTX 3090 · torch · Swin-L | 293 ms | 基准 |
+| RTX 3080 Ti · TF32 FP32 · Swin-T | 101.5 ms | 65.4% |
+| RTX 3080 Ti · strict FP32 · Swin-T | 117.5 ms（11 月）/ 124.7 ms（12 月） | 59.9% / 57.4% |
+
+评估 TRT 自身的收益应看 3080 Ti 同模型、同图集、同轮对照。TF32 FP32 比本机 torch 的 116.1 ms 少 14.6 ms（12.6%），strict FP32 在两轮对照中均比本机 torch 慢。
+
 ### 客户端并发与吞吐
 
 12 月 2 日上午的 4307 个生产请求中，4230 个为单张（98.2%），平均负载约 1.5 req/s。下表为 400 张历史图通过 `/api/predict`、`local_file` 模式压测的结果。各档引擎 batch 均为 1，GPU 锁串行执行引擎和检测头，多请求可重叠解码与预处理。
@@ -529,6 +543,30 @@ strict FP32 单独一轮的 torch p50 为 103.7 ms，见上方精度对拍表。
 | 4 | 12.99 | 305.7 ms |
 
 TF32 FP32 单并发时，引擎 p50 为 70.4 ms，检测头平均耗时 9.3 ms。现场估算 HTTP、读图解码、预处理和主机到显卡的数据传输合计约 20 ms。双并发比单并发多处理约 62% 的请求，单请求 p50 增加 48.4 ms。四并发的吞吐仅再增 0.56 req/s。压测期间 GPU 利用率为 82%–95%，功耗约 320 W（上限 350 W）。
+
+### GPU Boost 核心锁频复测
+
+12 月 2 日的现场记录给出了 GPU 利用率和功耗，锁频状态、目标 MHz 和负载下实际 MHz 均未记录。上表的 101.5 ms 是 TF32 的端到端 p50，锁频带来的延迟变化需单独做对照。
+
+锁频作用于整张卡。18900 和 18990 共用这张 3080 Ti，调整频率也会影响生产进程，因此在允许变更 GPU 设置的时段复测。以下命令适用于支持锁频的驱动，在管理员 CMD 中执行。[NVIDIA 命令参考](https://docs.nvidia.com/deploy/nvidia-smi/index.html)
+
+1. 用 `nvidia-smi -L` 确认 3080 Ti 的编号。在默认 GPU Boost 状态下，预热同一份 TF32 plan，再用固定图集和客户端并发测一轮。另开 CMD 采样实际图形时钟、利用率、功耗和温度，两轮使用相同的采样方式。
+
+   ```bat
+   set /p "GPU_ID=3080 Ti GPU index: "
+   nvidia-smi -i %GPU_ID% --query-gpu=timestamp,clocks.current.graphics,utilization.gpu,power.draw,temperature.gpu --format=csv -l 1
+   ```
+
+2. 在管理员 CMD 中查询支持的频点，从中选取默认轮预热后能持续达到的一档，将上下限设为同一 MHz。驱动若返回 `Not Supported`，记录该结果并结束锁频测试。
+
+   ```bat
+   set /p "GPU_ID=3080 Ti GPU index: "
+   nvidia-smi -i %GPU_ID% -q -d SUPPORTED_CLOCKS
+   set /p "GPU_MHZ=Target graphics clock (MHz): "
+   nvidia-smi -i %GPU_ID% -lgc %GPU_MHZ%,%GPU_MHZ%
+   ```
+
+3. 从采样输出确认负载下的实际 MHz，按默认轮相同条件复跑。两轮分别记录引擎 p50、客户端往返 p50/p95、吞吐、功耗和温度。结束后在设置锁频的 CMD 执行 `nvidia-smi -i %GPU_ID% -rgc`，确认驱动报告已恢复默认时钟策略。
 
 ### 现场复跑、切换与回滚
 
