@@ -142,7 +142,8 @@ model = mng.model(model_id="swin_l_trt")
 200 张，与平台 torch eager 对拍）：
 
 - **精度**：检出数量一致率 96%；分数差 mean 0.0048（fp16 噪声级）；IoU 0.957；类别零错乱
-- **速度**：Swin-L 端到端 p50 为 TRT 252 ms、torch 293 ms（TRT 延迟低 14.0%），torch 端到端 p90 为 310 ms。TRT 引擎 p50 为 198 ms。早期 Windows torch 参考服务使用另一条推理路径，前向为 369 ms。3090 的 Swin-T 仅有 Linux torch 前向 77.5 ms，Windows 服务往返耗时待测。
+- **速度**：Swin-L 端到端 p50 为 TRT 252 ms、torch 293 ms（TRT 延迟低 14.0%），torch 端到端 p90 为 310 ms。TRT 引擎 p50 为 198 ms。早期 Windows torch 参考服务使用另一条推理路径，前向为 369 ms。
+- **Swin-T**：Windows 3090 的 torch 服务往返耗时待测。Linux 3090 上，同结构初始化权重的本机 HTTP 实测 p50 为 111.5 ms（1280×1280 原图）和 295.7 ms（5120×5120 原图）。[测试条件与分段耗时](../TRT_DEPLOY.md#linux-3090-swint-http)
 - **资源**：推理显存 ~2.4GB（10G 卡可用）；单并发服务
 
 各卡型单图性能参考（TRT fp16 b1，Linux 实测）：4090 15ms / 4080S 21ms /
