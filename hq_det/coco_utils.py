@@ -5,7 +5,7 @@ import cv2
 import numpy as np
 import random
 import shutil
-
+import tarfile
 
 def extract_boxes(input_path: str, output_path: str):
     annotation_file = os.path.join(input_path, '_annotations.coco.json')
@@ -56,6 +56,11 @@ def extract_boxes(input_path: str, output_path: str):
 
 
 def coco_sample(src_path, dst_path, max_size=-1, only_positive=False, max_num=-1):
+    if src_path.endswith('.tar'):
+        coco_sample_tar(
+            src_path, dst_path, max_size=max_size, only_positive=only_positive, max_num=max_num)
+        return
+    
     src_annotation_file = os.path.join(src_path, "_annotations.coco.json")
     os.makedirs(dst_path, exist_ok=True)
     with open(src_annotation_file, "r") as f:
@@ -122,6 +127,78 @@ def coco_sample(src_path, dst_path, max_size=-1, only_positive=False, max_num=-1
         pass
     pass
 
+def coco_sample_tar(src_path, dst_path, max_size=-1, only_positive=False, max_num=-1):
+    # sample function but src_path is a tar file
+    # do not extract the tar file, just read the files in the tar file
+    src_annotation_file = os.path.join(src_path, "_annotations.coco.json")
+    os.makedirs(dst_path, exist_ok=True)
+    with tarfile.open(src_path, "r") as tar:
+        src_coco_data = json.load(tar.extractfile(src_annotation_file))
+        pass
+    images2annotations = dict()
+    for annotation in src_coco_data["annotations"]:
+        image_id = annotation["image_id"]
+        if image_id not in images2annotations:
+            images2annotations[image_id] = []
+            pass
+        images2annotations[image_id].append(annotation)
+        pass
+
+    src_images = src_coco_data["images"]
+    random.shuffle(src_images)
+
+    dst_images = []
+    dst_annotations = []
+    dst_categories = src_coco_data["categories"]
+
+    total_size = 0
+    total_num = 0
+    for image in src_images:
+        image_id = image["id"]
+        annotations = images2annotations.get(image_id, [])
+
+        if only_positive and len(annotations) == 0:
+            continue
+
+        file_name = image["file_name"]
+        image_size = tar.getmember(os.path.join(src_path, file_name)).size
+
+        # recode image id and annotation id
+        image["id"] = len(dst_images)
+        for annotation in annotations:
+            annotation["id"] = len(dst_annotations)
+            annotation["image_id"] = image["id"]
+            dst_annotations.append(annotation)
+            pass
+        dst_images.append(image)
+
+        with tar.extractfile(os.path.join(src_path, file_name)) as f:
+            with open(os.path.join(dst_path, file_name), "wb") as out_f:
+                shutil.copyfileobj(f, out_f)
+                pass
+            pass
+
+        total_size += image_size
+        total_num += 1
+
+        if max_size > 0 and total_size > max_size:
+            break
+
+        if max_num > 0 and total_num >= max_num:
+            break
+        pass
+
+    dst_coco_data = {
+        "images": dst_images,
+        "annotations": dst_annotations,
+        "categories": dst_categories,
+    }
+
+    dst_annotation_file = os.path.join(dst_path, "_annotations.coco.json")
+    with open(dst_annotation_file, "w") as f:
+        json.dump(dst_coco_data, f, indent=4, ensure_ascii=False)
+        pass
+    pass
 
 def coco_label_align(input_file1, input_file2, output_file1=None, output_file2=None):
     with open(input_file1, 'r') as f:
