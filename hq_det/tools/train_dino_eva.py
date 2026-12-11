@@ -59,7 +59,7 @@ class DinoEvaTrainer(HQTrainer):
 
 
 def run(
-        data_path, output_path, num_epoches, lr0, load_checkpoint, eval_class_names=None, batch_size=4, image_size=1024,
+        data_path, output_path, num_epoches, lr0, load_checkpoint, eval_class_names=None, batch_size=4, image_size=1024,augment_color_sensitive=False,
         gradient_update_interval=1, devices=[0], lr_backbone_mult=0.1, num_data_workers=12, checkpoint_name='ckpt.pth'
     ):
     trainer = DinoEvaTrainer(
@@ -82,6 +82,7 @@ def run(
             },
             eval_class_names=eval_class_names,
             gradient_update_interval=gradient_update_interval,
+            augment_color_sensitive=augment_color_sensitive,
             devices=devices,
             checkpoint_name=checkpoint_name,
         )

@@ -44,7 +44,7 @@ def run(
         augment_foreground_proba=0.8,
         dino_config_name=None,
         focal_loss_alpha=None, focal_loss_gamma=None,
-        focal_loss_gamma_pos=None, focal_loss_gamma_neg=None,
+        focal_loss_gamma_pos=None, focal_loss_gamma_neg=None,augment_color_sensitive=False,
     ):
     model_argument = {"model": load_checkpoint, "image_size": image_size}
     if dino_config_name:
@@ -72,6 +72,7 @@ def run(
             gradient_update_interval=gradient_update_interval,
             devices=devices,
             checkpoint_name=checkpoint_name,
+            augment_color_sensitive=augment_color_sensitive,
             augment_split_size=augment_split_size,
             augment_split_proba=augment_split_proba,
             augment_foreground_path=augment_foreground_path,

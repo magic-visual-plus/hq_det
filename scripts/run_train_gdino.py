@@ -29,5 +29,6 @@ if __name__ == '__main__':
         gradient_update_interval=1,
         lr_backbone_mult=1.0,
         num_data_workers=12,
+        augment_color_sensitive=False,
     )
     pass

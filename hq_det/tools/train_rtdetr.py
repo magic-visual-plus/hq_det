@@ -67,7 +67,7 @@ class RtDetrTrainer(HQTrainer):
 def run(data_path, output_path, num_epoches, lr0, load_checkpoint, eval_class_names=None, batch_size=6, image_size=1024,
         gradient_update_interval=1, lr_backbone_mult=1.0, num_data_workers=16, checkpoint_name='ckpt.pth',
         devices=[0],
-        augment_foreground_path="", augment_foreground_proba=0.0,
+        augment_foreground_path="", augment_foreground_proba=0.0,augment_color_sensitive=False,
     ):
     trainer = RtDetrTrainer(
         HQTrainerArguments(
@@ -90,6 +90,7 @@ def run(data_path, output_path, num_epoches, lr0, load_checkpoint, eval_class_na
             },
             eval_class_names=eval_class_names,
             gradient_update_interval=gradient_update_interval,
+            augment_color_sensitive=augment_color_sensitive,
             checkpoint_name=checkpoint_name,
             find_unused_parameters=True,
             augment_foreground_path=augment_foreground_path,

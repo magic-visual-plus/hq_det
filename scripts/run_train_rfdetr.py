@@ -43,6 +43,7 @@ def run_train_rfdetr(args, class_names):
             lr0=args.lr0,  # 初始学习率
             lr_min=args.lr_min,  # 最小学习率
             lr_backbone_mult=0.1,
+            augment_color_sensitive=False,
             batch_size=args.batch_size,  # 批量大小
             device=args.device,  # 设备
             checkpoint_path=args.output_path,  # 检查点路径

@@ -25,6 +25,7 @@ def run_train_rtmdet(args, class_names):
                 "model": args.load_checkpoint,
             },
             eval_class_names=class_names,
+            augment_color_sensitive=False,
         )
     )
 
