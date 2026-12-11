@@ -23,6 +23,7 @@ if __name__ == '__main__':
         lr0=1e-4,
         load_checkpoint='/root/autodl-tmp/model/rtdetrv2/rtdetrv2_r50vd_m_7x_coco_ema.pth',
         eval_class_names=[],
+        augment_color_sensitive=False,
         devices=devices
     )
     pass

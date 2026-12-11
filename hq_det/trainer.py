@@ -146,8 +146,10 @@ class HQTrainer:
 
         transforms.append(augment.RandomHorizontalFlip())
         transforms.append(augment.RandomVerticalFlip())
-        transforms.append(augment.RandomGrayScale(p=p))
-        transforms.append(augment.RandomShuffleChannel(p=p))
+        if not self.args.augment_color_sensitive:
+            transforms.append(augment.RandomGrayScale(p=p))
+            transforms.append(augment.RandomShuffleChannel(p=p))
+            transforms.append(augment.RandomPixelValueShift(p=p))
         transforms.append(augment.RandomRotate90(p=p))
         transforms.append(augment.RandomAspectRatio(p=p))
         transforms.append(augment.RandomRotate(p=p, degrees=30))
@@ -155,7 +157,6 @@ class HQTrainer:
         transforms.append(augment.RandomPerspective(p=p))
         transforms.append(augment.RandomNoise(p=p))
         transforms.append(augment.RandomBrightness(p=p, alpha=0.1))
-        transforms.append(augment.RandomPixelValueShift(p=p))
         transforms.append(augment.RandomShift(p=p, max_shift=0.02))
         transforms.append(augment.RandomPad(p=p, max_size=image_size))
         
