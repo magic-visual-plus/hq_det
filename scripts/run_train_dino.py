@@ -35,6 +35,7 @@ if __name__ == '__main__':
         # augment_foreground_path=sys.argv[3],
         # augment_foreground_proba=0.8,
         focal_loss_alpha=0.75,
+        augment_color_sensitive=False,
         # focal_loss_gamma=2.0,
         # focal_loss_gamma_pos=2.5,
         # focal_loss_gamma_neg=1.5,

@@ -19,6 +19,7 @@ if __name__ == '__main__':
                 "model_path": sys.argv[2]
             },
             image_size=1024,
+            augment_color_sensitive=False,
         )
     )
     trainer.run()

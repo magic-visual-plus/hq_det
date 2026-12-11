@@ -90,7 +90,7 @@ class HQTrainerArguments(pydantic.BaseModel):
     augment_proba: float = 0.3
     augment_split_size: int = -1
     augment_split_proba: float = 0.5
-
+    augment_color_sensitive: bool = False
     augment_foreground_proba: float = 0.8
     augment_foreground_path: str = ""
 
