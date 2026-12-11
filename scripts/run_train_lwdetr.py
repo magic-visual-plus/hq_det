@@ -25,6 +25,7 @@ def run_train_lwdetr(args, class_names):
             device=args.device,
             checkpoint_path=args.output_path,
             output_path=args.output_path,
+            augment_color_sensitive=False,
             checkpoint_interval=args.checkpoint_interval,
             image_size=args.image_size,
             model_argument={

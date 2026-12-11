@@ -18,6 +18,7 @@ def run_train_codetr(args, class_names):
             batch_size=args.batch_size,
             device=args.device,
             checkpoint_path=args.output_path,
+            augment_color_sensitive=False,
             output_path=args.output_path,
             checkpoint_interval=args.checkpoint_interval,
             image_size=args.image_size,
