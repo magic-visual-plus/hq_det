@@ -638,7 +638,9 @@ class HQTrainer:
         self.scheduler.step()
         start_time = time.time()
         
-        for i_epoch in range(self.args.num_epoches + self.args.warmup_epochs):
+        total_epochs = self.args.num_epoches + self.args.warmup_epochs
+
+        for i_epoch in range(total_epochs):
             epoch_start_time = time.time()
             
             # Training process
@@ -646,9 +648,20 @@ class HQTrainer:
             train_time = time.time() - epoch_start_time
             train_time_formatted = self._format_time(train_time)
             
+            epoch = i_epoch + 1
+            switch_epoch = 50
+            if epoch <= switch_epoch:
+                scheduled_val = epoch % 10 == 0
+            else:
+                scheduled_val = (epoch - switch_epoch) % 2 == 0
+
+            should_validate = epoch in (1, total_epochs) or scheduled_val
             # Validation process
             val_start_time = time.time()
-            val_losses, val_info, stat = self.valid_epoch(i_epoch)
+            if should_validate:
+                val_losses, val_info, stat = self.valid_epoch(i_epoch)
+            else:
+                val_losses, val_info, stat = [], {}, {}
             val_time = time.time() - val_start_time
             val_time_formatted = self._format_time(val_time)
             
