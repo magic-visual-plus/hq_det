@@ -83,6 +83,7 @@ def run(
             augment_foreground_path=augment_foreground_path,
             augment_foreground_proba=augment_foreground_proba,
             augment_force_resize=True,
+            enable_amp=True,
         )
     )
     trainer.run()
