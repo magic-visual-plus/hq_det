@@ -320,13 +320,15 @@ class HQTrainer:
         all_gts = []
 
         if self.is_master():
+            # Rank-zero validation must bypass DDP's forward buffer broadcast.
+            validation_model = self.model.module if isinstance(self.model, DDP) else self.model
             bar_val = self._create_progress_bar(
                 self.dataloader_val, 
                 f"Valid Epoch[{epoch}/{self.args.num_epoches + self.args.warmup_epochs - 1}]"
             )
             
             for i_batch, batch_data in enumerate(bar_val):
-                loss, info, preds = self.valid_step(self.model, batch_data, self.device)
+                loss, info, preds = self.valid_step(validation_model, batch_data, self.device)
                 
                 val_info = add_stats(val_info, info)
                 val_losses.append(loss.item())
@@ -340,7 +342,8 @@ class HQTrainer:
             stat = self._process_validation_results(all_preds, all_gts, self.eval_class_ids)
             pass
 
-        # distributed.barrier()
+        if isinstance(self.model, DDP):
+            distributed.barrier()
         return val_losses, val_info, stat
 
     def extract_ground_truth(self, batch_data):
