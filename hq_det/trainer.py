@@ -232,7 +232,7 @@ class HQTrainer:
         device: str
     ) -> Tuple[torch.Tensor, dict]:
         batch_data = torch_utils.batch_to_device(batch_data, device)
-        with torch.autocast(device_type='cuda', dtype=torch.float16, enabled=self.args.enable_amp):
+        with torch.autocast(device_type='cuda', dtype=torch.bfloat16, enabled=self.args.enable_amp):
             forward_result = model(batch_data)
             loss, info = self.compute_loss(model, batch_data, forward_result)
             # loss_dict = model(batch_data)
@@ -482,7 +482,9 @@ class HQTrainer:
         """setup optimizer, scheduler and gradient scaler"""
         optimizer = self.build_optimizer(self.model)
         scheduler = self.build_scheduler(optimizer)
-        scaler = torch.cuda.amp.GradScaler(enabled=self.args.enable_amp)
+        # bf16 shares fp32's exponent width so no loss scaling is needed; a live
+        # GradScaler would only add useless overflow checks around every step.
+        scaler = torch.cuda.amp.GradScaler(enabled=False)
         return optimizer, scheduler, scaler
 
     def _setup_output_directories(self) -> None:
