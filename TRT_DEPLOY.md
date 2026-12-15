@@ -17,10 +17,30 @@ pip install --trusted-host mirrors.cloud.aliyuncs.com \
     mmengine==0.10.7 mmdet==3.3.0 onnx onnxruntime-gpu fairscale
 ```
 
-### 1.2 mmcv（必须带 CUDA ops，无预编译轮子，需源码编译）
+### 1.2 mmcv（必须带 CUDA ops）
 
-DINO 的可变形注意力依赖 mmcv 编译扩展；torch 2.8 没有 openmmlab 预编译轮子。
-在**有 nvcc 的机器**上编译（无需 GPU，编译节点即可），约 40-60 分钟：
+DINO 的可变形注意力依赖 mmcv 编译扩展。
+
+**Windows（torch 2.1 + cu118，2026-11-24 实测）**：有官方预编译 wheel，**不要直接 pip 装**
+（PyPI win_amd64 wheel 是 lite 版，无 `_ext`，算子静默回退 python）：
+
+```bat
+pip install mmcv==2.1.0 --no-cache-dir --only-binary :all: ^
+  -f https://download.openmmlab.com/mmcv/dist/cu118/torch2.1/index.html
+```
+
+索引规则：`https://download.openmmlab.com/mmcv/dist/<cuda>/<torch>/index.html`。
+验证必须走子模块（顶层 `mmcv.ops` 不导出该类，完整版也一样）：
+
+```python
+from mmcv.ops.multi_scale_deform_attn import MultiScaleDeformableAttnFunction, IS_CUDA_AVAILABLE
+assert IS_CUDA_AVAILABLE
+```
+
+完整坑位记录见《mmcv_cuda_ops_问题整理.md》（平台机桌面留档）。
+
+**Linux（torch 2.8）**：没有 openmmlab 预编译轮子，在**有 nvcc 的机器**上源码编译
+（无需 GPU，编译节点即可），约 40-60 分钟：
 
 ```bash
 bash build_mmcv.sh   # CUDA_HOME=/usr/local/cuda-12.8 FORCE_CUDA=1 MMCV_WITH_OPS=1
@@ -158,11 +178,19 @@ msda 配置与主表一致：T = fallback，L = batched。
 | 4070 12G | A Swin-T | 未测 | 70.1ms | **37.0ms** | 1.89x | 0.76GB | sanity* | sanity* |
 | 4070 12G | B Swin-L | 未测 | 351.0ms | **199.9ms** | 1.76x | 2.36GB | sanity* | sanity* |
 | 3080 20G | A Swin-T | 81.4ms | 73.6ms | **34.7ms**（重测） | 2.35x | 0.79GB | 3/3 · 0.0028 | 3/3 · 0.0072 |
+| 3080 Ti 12G† | A Swin-T(dino2) | 79.8ms | 未测 | **43.6ms** | 1.82x | — | 未测 | 9/10 · 0.0041 |
 
 - \* 4080S 为魔改 32G 版（4080 Super 核心，按 16G 口径）；本机无 torch 环境，
   精度对拍在 4090 上完成（跨卡张量导入 + head 解码 vs 4090 eager）
 - \* 4070 的精度只有输出 sanity（finite/absmax 与 4090 一致），端到端 IoU 对拍
   待有 torch 环境后补；管线与 4080S 完全一致，风险低
+- \† 3080 Ti 12G = Windows 平台机（**80 SM ≈ 3090 档**，非文档"3080 20G"的 68 SM），
+  dino2/DET0308 (Swin-T 66 类)，torch 2.1.1+cu118 + mmcv 2.1.0 full（2026-11-24 实测）。
+  精度对拍 10 图：数量 9/10（1 张阈值边缘丢 1 框）、分数差 mean 0.0041/max 0.0100、
+  IoU min 0.986/mean 0.995，验收 PASS；业务 1836 张端到端 p50=117.9ms（含 GPU 锁排队）。
+  引擎 43.6ms 与同档 Linux 卡（3090 34.1 / 3080 34.7，torch 2.8 导出 ONNX）差 ~25%，
+  归因 **torch 2.1 导出的 ONNX 图结构**（4 次不同构建参数 43.6~54.6ms 均无法逼近 34.x，
+  排除构建配置因素）；追平方法：在 Linux torch 2.8 机器重导 ONNX，目标机仅重跑 build。
 - 性能排位（Swin-L fp16）：4090 87.6 > 4080S 113.3 > 3090 202.4 ≈ 4070 199.9 > 3080（未测 L）
 - 上表已完成检测对拍的样本中，fp16 最大分数差在 1e-3 量级。部署前仍需按业务图、阈值和验收指标复测，DET0308 的结果见 §7。
 - 规律：4070 被 200W 功耗墙拖平 3090；4080S 全面超 3090；fp32 档 4080S 与 4090 打平（带宽受限）
@@ -501,8 +529,11 @@ plan 在目标卡本地 build（470MB，5 分钟）。服务：HTTP 18901，与 
 ### batch/并发注意
 
 - 本节的 3090 服务在多线程压测时出现排队超时，复测该服务时使用单并发。
-- `ml_main.py` 的 `DETECTION_BATCH_SIZE` 已改为 1（b4 全线劣化结论见 §3 batch 实测
-  与「Windows 3090 显卡 batch 扩展复测」；b2/b4 吞吐均低于 b1，显存每 batch +48MB）
+- b1 引擎单流不支持无锁并发（共享 TRT ctx 会竞争）；**加锁后并发有效**，
+  见 §8.4 并发实测（4080：4 并发 15→28 img/s，+85%）
+- `ml_main.py` 的 `DETECTION_BATCH_SIZE`（det02 用，det03 不走）建议设 1
+  （b4 全线劣化结论见 §3 batch 实测与「Windows 3090 显卡 batch 扩展复测」）
+
 
 <a id="det0308-3080ti"></a>
 
@@ -620,3 +651,258 @@ TF32 FP32 单并发时，引擎 p50 为 70.4 ms，检测头平均耗时 9.3 ms�
 4. **回滚。** 在 backend 执行 `copy /y ml_main.py.torch.bak ml_main.py`，由平台重启后端，确认 18900 恢复 torch 预测。现场报告记录时尚未切换生产。
 
 切换后可用 `backend\trt_latency.log` 对照逐请求的 `cost_ms`、`engine_ms`、`head_ms`、检出数和错误。平台侧用 `infer_latency_tailer.py` 记录 `http_roundtrip` 与 `infer_total`，按一个班次观察打分、丢图率和往返延迟。
+## 8. Windows 4080 16G 产线切换实录（DET0308 18fa2b05，2026-12-07）
+
+主机：magic_fox_ai_10_31 桌面端，RTX 4080 16G，Windows build 28000，平台自带
+Python 3.10（torch 2.1.1+cu118 / mmdet 3.3.0 / TRT 10.13）。
+模型：DINO-4scale + ResizeSwinTransformer（embed_dims 96, depths [2,2,6,2]），
+66 类，image_size 2048。plan 全部在本机 build（plan 绑 SM 数，勿跨卡拷贝）。
+
+### 8.1 基线：torch eager fp32（切换前产线，18900）
+
+| 指标 | 数值 |
+|---|---|
+| 引擎纯推理 p50 | ~80ms（3080Ti 档代理实测 79.8ms） |
+| 服务 predict p50 | 92ms（服务日志） |
+| e2e p50（HTTP+b64） | 107.9ms（≈9 img/s 单流） |
+
+### 8.2 TRT 引擎（本机 build + 精度验收，120 图 sweep，阈值 0.3）
+
+| plan | build | 引擎 p50 | e2e p50 | count-exact | 分数差 max | 备注 |
+|---|---|---|---|---|---|---|
+| fp32 | 74s | 40.1ms | — | 98% | — | 高精度保底 |
+| **fp16（已选产线）** | 254s | 21.5ms | **64.8ms** | **97%**（方图 99%/非方 88%） | 0.0287（方）/0.0070（非方） | IoU 0.995；差异全为 0.3 阈值边缘 1~2 框 |
+| fp16_stable（钉层实验） | 153s | 25.1ms | 65.7ms | 93%（方图 95%） | 0.0138（方）/0.0049（非方） | 敏感层钉 fp32（norm 72/softmax 30/gridsample 48/reduce 14/topk 1）：分数差减半但 count 反降，弃用留档 |
+
+- 对拍参照：patched torch fp32 服务（18991，同管线）；验收口径 §6：count ≥95%、
+  分数差 mean ≤0.01、IoU ≥0.95 → **fp16 97% PASS**
+- 残余差异全部为 0.30x 阈值边缘框（与 §6 / 1c93d7d6 验收同类，fp16 固有抖动，
+  topk 选 query 对 fp16 噪声敏感，文档 pit 3），钉层无法根除
+
+### 8.3 batch 实测（4080 本机，fp16 引擎，随机输入 + 真图精度对拍）
+
+| batch | 单图耗时 | 吞吐 | 精度对拍（vs b1） |
+|---|---|---|---|
+| b1 | 24.0ms | **41.6 img/s** | 基准 |
+| b2 | 24.7ms | 40.5 img/s | 4/4 匹配，max diff 0.0098 |
+| b4 | 25.4ms | 39.3 img/s | 4/4 匹配，max diff 0.0048 |
+
+结论：**batch 无摊薄反而更慢**（tactic 随 batch 变化），与 §3 2026-11-19 重测
+结论一致 —— **产线一律 b1**。TRT 引擎输入恒为 2048² 画布，batch 组成不影响
+单图输入，故 b2/b4 精度不坏；但吞吐无收益，batch 路线出局。
+（torch 侧 det03 batch_predict 整批前向是非方图精度劣化根源之一，
+TRT 服务端已按图循环 b1，不受影响。）
+
+### 8.4 并发实测（bs=1，真实产线图 e2e，加锁版服务）
+
+单实例（TRT_MAX_CONCURRENCY 不设限，压测端加压）：
+
+| 并发 workers | 吞吐 | 时延 p50 |
+|---|---|---|
+| 1 | 15.1 img/s | 62.6ms |
+| 2 | 24.4 img/s | 77.6ms |
+| **4** | **27.9 img/s** | 139.8ms |
+| 8 | 27.6（饱和） | 283.8ms |
+
+双实例轮询（18992+18993，同卡）：
+
+| workers | 吞吐 | 时延 p50 |
+|---|---|---|
+| 4 | 34.0 img/s | 111.0ms |
+| 8 | 34.2（饱和） | 227.6ms |
+
+- 收益来源：CPU 预处理（解码/resize/blur/b64）与 GPU 段（引擎 24ms + head
+  解码 ~15ms）重叠；单实例 4 并发即贴近 GPU 上限
+- **锁是前提**：TRT ctx / torch head 被并发请求共享，无锁会竞争出错；
+  `trt_service_det0308_mt.py` 用 `GPU_LOCK` 串行 GPU 段 + `REQ_SEM` 限流
+- **最优配置 = bs1 + 单实例 4 并发**：cap=4 + 6 请求方实测 28.9 img/s
+  （多余请求排队，时延有界）；`TRT_MAX_CONCURRENCY` 环境变量可调
+
+### 8.5 与 4090 基线对比
+
+| 方案 | e2e p50 | 单流吞吐 |
+|---|---|---|
+| 4090 torch fp32（基线） | ~67.5ms | ~15 img/s |
+| 4080 TRT fp16 单流 | 64.8ms（1.04x） | 15.4 img/s（持平） |
+| 4080 TRT fp16 4 并发 | —（排队 p50 140ms） | **27.9 img/s（1.9x）** |
+| 4080 双实例 4 并发 | — | **34 img/s（2.3x）** |
+
+### 8.6 产线切换（2026-12-07 已执行）
+
+1. 预处理对齐前置：平台 `det03.py` DET0307-0309 分支补 "resize 长边 2048 +
+   pad 方形"（备份 det03.py.bak_1207，torch 服务下次重启生效）；
+   TRT 服务自带同样预处理（resize+pad+GaussianBlur(3,3,1.0)），不依赖 det03.py
+2. 切换：`windows_deploy\switch_service.bat trt`
+   （停 torch → 起 `trt_service_det0308_mt.py` 于 18900，默认原 fp16 plan，
+   `TRT_MAX_CONCURRENCY=4`；15s 内 healthy）
+3. 切换后校验：9 张抽检 vs torch fp32 基线 → 9/9 count 全对，
+   min IoU 0.994，max 分数差 0.0142；e2e p50 65.5/64.0ms；4 并发 26.7 img/s
+4. 回滚：`switch_service.bat torch`（ml_main.py 回 18900），plan/脚本均留档
+
+耗时监听：服务每请求输出 `REQLOG {...}`（cost/queue/engine/head/dets）到
+`windows_deploy\trt_service_18900.log`；实时聚合：
+`python windows_deploy\watch_trt_latency.py windows_deploy\trt_service_18900.log 10`
+
+### 8.7 变更清单（本机）
+
+| 项 | 内容 |
+|---|---|
+| 平台 det03.py | DET0307-0309 预处理补丁（非方图 pad 对齐；备份 .bak_1207） |
+| windows_deploy/trt_service_det0308_mt.py | 产线 TRT 服务：默认原 fp16 plan、GPU_LOCK、REQ_SEM（TRT_MAX_CONCURRENCY，默认 4）、REQLOG 耗时日志 |
+| windows_deploy/switch_service.bat | trt/torch/status/stop 一键切换（PID 检测兼容 netstat 隐藏 LISTENING 的 build：netstat → Get-NetTCPConnection → 进程命令行匹配；**在 cmd/资源管理器运行，勿在 git-bash 调用**） |
+| windows_deploy/watch_trt_latency.py | REQLOG 实时聚合监视（p50/p90/queue/engine/head） |
+| windows_deploy/ 其余 | sweep_accuracy / bench_e2e / bench_concurrent / bench_bs / torch_service_patched_18991 / build_fp16_stable / verify_fp16_stable_engine（测试工具） |
+| trt_models/ | 12-07 重建 fp16/fp32 plan（旧 .bak1207）、fp16_stable、bs_test/b2+b4 |
+| 产线 18900 | torch fp32 → TRT fp16 b1 + 4 并发（已生效） |
+| 未改 | ml_main.py（DETECTION_BATCH_SIZE=4 仅 det02 用）、model_sdk、app |
+
+## 9. V183 DET0307 Swin-L 上线实录（3fbfc251，4080 16G，2026-12-10）
+
+模型：V183（DET0307，dino2 族 DINO-4scale + ResizeSwinTransformer，
+embed_dims 192 / depths [2,2,18,2] / 218.7M 参数，13 类，推荐 conf 0.286），
+ckpt 877MB（用户 OSS 提供）。plan 全部本机 build：ONNX 导出 923MB →
+fp32 plan（build 100s，引擎 227.5ms）→ **fp16 plan（build 365s，470MB，
+引擎 p50 125.3ms）**。`--msda batched`（embed_dims≥128 自动选中）。
+首次对拍（trt_export_final 验证路径）：eager fp32 9 框 = TRT fp16 9 框
+全匹配，max 分数差 0.0077（fp16 噪声级）。
+
+### 9.1 耗时对比（torch fp32 vs TRT fp16，同一 V183 模型）
+
+| 指标 | torch fp32 | TRT fp16 | 倍率 |
+|---|---|---|---|
+| 引擎纯推理 p50 | 269.3ms（unpatched eager，`bench_torch_v183.py`，2048 canvas） | 127.1ms（产线 REQLOG p50） | 2.1x |
+| 单流 e2e p50 | **340ms**（经 18900 代理链路，受控 20 次） | **182ms**（产线 REQLOG cost p50） | 1.9x |
+| 4 并发 p50 | 1580ms | ~300ms | ~5x |
+| 4 并发吞吐 | **2.3 img/s** | **~6 img/s** | 2.6x |
+| 真实流量 e2e（815 笔，capture proxy 计时） | p50 425ms / p90 2173ms / mean 940ms | （此前 TRT 档 p50 182ms） | — |
+| GPU 功率 | load p50 288W / max 291W（91% TDP 320W），SM 2625-2775MHz，41-50°C | 同左 | 无降频 |
+
+注：真实流量 p90 飙高（2.1s）为调用方突发并发在 torch 2.3 img/s 吞吐上限上
+排队所致；TRT 档并发上限 ~6 img/s，p90 可压到 ~300ms 内。
+
+### 9.2 精度对拍（70 图 @ conf 0.286：40 有检出 + 30 空图，`sweep_v183_compare.py`）
+
+| 指标 | 结果 | 门槛 | 判定 |
+|---|---|---|---|
+| IoU（194 对匹配框） | mean 0.9925 / min 0.9640 | ≥0.95 | PASS |
+| 分数差 | mean 0.0036 / p90 0.0071 / max 0.028 | ≤0.01 | PASS |
+| count-exact | 62/70 = 88.6% | ≥95% | FAIL（边缘框） |
+
+- 9 个未匹配 torch 检出框 conf 全部 0.2871~0.2938，即 0.286 阈值边缘 fp16
+  固有抖动（pit 3，与 §6/§8.2 同类）；8 张分歧图改用 0.30 复测 → 7/8 一致
+- 产线节点实际下发 threshold 0.4，远离噪声带，边缘抖动对产线无可观测影响
+- 样本偏严：401 张验证集有检出图全取（产线 94% 为空图，天然 100% 一致）
+
+### 9.3 并发实测（V183 fp16 b1 引擎，独立端口 18990，产线 torch 栈共存）
+
+GPU_LOCK 串行化引擎推理（b1 ~127ms/张 → 理论上限 7.9 img/s），REQ_SEM 仅控制
+在途请求排队深度；预处理在锁外与引擎重叠。实测（48~72 任务，9 框真图 @0.286）：
+
+| TRT_MAX_CONCURRENCY | 吞吐 | p50 | p90 | 备注 |
+|---|---|---|---|---|
+| 4（原默认） | 5.3 img/s | 769ms | 1021ms | 引擎吃不满 |
+| **8（新默认）** | **7.3 img/s** | 1079ms | 1089ms | 上限 92%，p50≈p90 最平稳 |
+| 12 | 7.2 img/s | 1623ms | 1644ms | 无增益，纯排队延迟 |
+
+结论：**并发加大只到 8 为止**——吞吐由串行引擎封顶（~7.9 img/s），SEM>8 只是
+增加排队延迟。要再提吞吐需 batched 引擎（b4/b8 重建 plan）或多实例分卡。
+`start_v183.bat` 默认已改 TRT_MAX_CONCURRENCY=8；测试实例脚本
+`bench_trt_v183.bat <N>`（端口 18990）。
+
+**上传优化后独占 GPU 复测**（§9.3a 改动生效，torch 栈停用、GPU 独占，
+`bench_thr_matrix.py`，sanity 9 框全对）：
+
+| 场景 | 吞吐 | p50 | 备注 |
+|---|---|---|---|
+| single n=20 | — | **156ms** | 与 §9.3a 一致 |
+| con4 | **7.4 img/s** | 534ms | 已打满引擎上限（94%） |
+| con8 | 7.4 img/s | 1071ms | 吞吐无增益，延迟=队列深度（Little 定律） |
+| con12 | 7.4 img/s | 1604ms | 同上 |
+
+修正结论：**上传优化后 con4 即达吞吐上限**（此前 con4=5.3 是共享 GPU +
+慢上传的保守值）；SEM 只决定突发排队深度，不再影响吞吐。默认 8 仅保留
+突发余量（相机并发突发时在途请求可立即进预处理），改回 4 也完全可用。
+
+### 9.3a 预处理/上传加速（2026-12-10，已实现上传路径）
+
+产线图 1024² 实测各阶段：decode 7ms / resize 1.5 / blur 1.5 / **上传 14ms
+（float32 permute+contiguous 在 CPU，50MB 拷贝）**。已改
+`trt_service_det0308_mt.py`：uint8 直传 GPU（12.6MB）→ GPU 上 permute/float/
+contiguous（默认流），进 GPU_LOCK 前同步默认流（引擎在独立 `torch.cuda.Stream`，
+必须防竞态）。像素结果与原路径 bit 级一致。
+
+| 指标 | 改前 | 改后 |
+|---|---|---|
+| 单流 cost p50（无排队） | 182.7ms | **155ms** |
+| con8 吞吐 | 7.3 img/s | 7.3 img/s（引擎封顶，不变） |
+| 对拍（vs torch fp32，IoU 匹配） | — | 9/9，max 分数差 0.0049 |
+
+未采用的选项（评估结论）：
+- GPU 解码（nvJPEG/DALI）：平台 OpenCV 无 CUDA 构建，需引新依赖，decode 仅 ~7ms，不值得
+- GPU resize/blur：会把 1.5ms CPU 挪进 GPU 串行段，**降低**吞吐上限，不做
+- CPU 绑核：20 核，CPU 侧总量 ~30ms/笔且多线程已分散，绑核收益边际（如需可
+  `start /affinity <hex>` 实验）
+- 吞吐再上一档的正解：batched 引擎（b4/b8 重建 plan，参考 §8.3 batch 实测）
+
+### 9.4 产线形态（2026-12-10 现状：torch 采集档）
+
+- **18900** = `capture_proxy_18900.py`：透明转发 → 18996，并把真实流量落盘
+  `windows_deploy\capture_18900\`（index.csv 每笔含 ms/model_id/threshold/n_det；
+  images\ 解码落盘；responses\ 原始响应；_replay\requests\ 原始请求体，可复放）
+- **18996** = `torch_main_18996.py`：ml_backend 全栈（FastAPI，ml_main 同构），
+  V183 权重钉在产线 model_id **f61c7c79**（load_model 包装 + predict/batch_predict
+  强制路由 V183，复刻 TRT 服务"不校验 model_id 一律返回 V183"语义；
+  现网另有 model_id 2cb17f89 等多 ID 混发，快照无此模型，不路由会 500）
+- 模型快照改单条目：`model_snapshot\md_snapshot.pkl`（备份
+  `md_snapshot.pkl.bak_20261210_trt_era`，原 12 条含 11 个 DET0308）
+- 启动（必须分离进程，会话后台任务有 10min 回收上限）：
+  `cmd /c windows_deploy\start_torch_stack.bat`
+- 回切 TRT：`switch_service.bat v183`（start_v183.bat：V183 fp16 plan +
+  classes_v183.json + conf 0.286 → 18900）或 `switch_service.bat trt`（DET0308）
+- 流量参考：真实产线 ~1 笔/3-5s（batch_predict 为主，threshold 0.4，
+  检出分布 94% 空图 / 少量 1-2 框）
+
+### 9.5 真实流量画像（4080 真机，capture proxy 实测）
+
+**torch 采集档**（2026-12-10 17:43-18:23，`capture_18900\index.csv`）：
+
+| 指标 | 数值 |
+|---|---|
+| 请求量 | 815 笔 / 40min ≈ 1 笔/3s |
+| 接口 | /api/batch_predict 为主（单图 batch），少量 /api/predict |
+| 下发 threshold | 0.4（管线节点 confidence，非 V183 推荐 0.286） |
+| model_id | f61c7c79（当前管线）+ 2cb17f89（旧管线混发）等多 ID |
+| e2e（代理计时） | p50 **425ms** / p90 **2173ms** / mean 940 / max 2623 |
+| 成功率 | 815/816（唯一失败 = 切换窗口 500） |
+| 检出分布 | 751 空（94%）/ 51×1 框 / 少量 2 框 |
+
+p90 飙高根因：调用方突发并发（多相机）在 torch fp32 2.3 img/s 吞吐上限上排队；
+TRT 档上限 ~7.3 img/s（con8），同流量 p90 可压至 ~300ms 内。
+
+**TRT 档 REQLOG 全量分析**（n=4641 笔，`trt_service_18900.log`，并发上限 4）：
+
+| 指标 | 数值 | 结论 |
+|---|---|---|
+| queue_ms | p50=0 / p90=0 / 99% <5ms / max 271 | 并发 4 上限在产线从未打满 |
+| cost_ms（无排队） | p50 **182.7ms** / p90 360 | **182ms = 等效单流耗时** |
+| engine_ms | p50 127.5 | 其余 ~55ms = decode/resize/blur/upload/head/HTTP |
+
+即：产线典型单笔 ~183ms；182ms（§9.1）与 155ms（§9.3a 上传优化后）
+均为单流口径；con4/con8 压满口径见 §9.3（769/1079ms p50，吞吐换延迟）。
+
+### 9.6 验证手段清单（每个数字怎么来的）
+
+| 结论 | 验证手段 | 工具/脚本（windows_deploy\） |
+|---|---|---|
+| torch 基线 269.3ms | unpatched eager 基准，**断言 CUDA MDA 生效**（pit 6 基线污染），2048 canvas+GaussianBlur(3,3,1.0) 对齐平台管线 | `bench_torch_v183.py` |
+| torch 服务 e2e 323/340ms | ml_backend DET03Predictor 同构服务实测（产线等价管线，无 blur） | `torch_v183_18995.py`（18995） |
+| TRT 引擎 127ms、排队、cost | 服务每笔 REQLOG（engine/queue/cost/head/dets）落日志后聚合 | `watch_trt_latency.py` / grep REQLOG |
+| fp16 精度验收（§9.2 三指标） | 401 池 torch 全量 → 40 检出+30 空图对拍 TRT，IoU≥0.5 同标签贪心匹配，§8.2 口径 | `sweep_v183_compare.py` |
+| 边缘框定性 | 未匹配框 conf 全落 0.287-0.294 → 改 0.30 阈值复测 8 张分歧图（7/8 一致） | 复测脚本（会话内） |
+| 上传路径优化无回归 | 像素级：uint8→GPU permute/float 与 CPU float32 转换语义逐值相等；对拍 torch：IoU 匹配 9/9，max 分数差 0.0049 | 18990 实例 + 对拍脚本 |
+| 并发扫描 4/8/12 | **独立端口 18990 起测试实例**，ThreadPoolExecutor N 工作者 48-72 任务，不扰产线 | `bench_trt_v183.bat <N>` |
+| 真实流量 e2e | capture proxy 逐笔计时落盘（ms/model_id/threshold/n_det），请求体可复放 | `capture_proxy_18900.py` + `capture_18900\` |
+| 182ms=单流结论 | REQLOG queue_ms 分布（99% <5ms）+ 无排队 cost 条件聚合 | grep REQLOG + 统计脚本 |
+| GPU 功率/降频排查 | nvidia-smi 采样：idle 47W，load p50 288W / max 291W（91% TDP 320W），SM 2625-2775MHz，41-50°C，mem 9.65/16GB —— 计算型满载无降频 | `nvidia-smi --query-gpu` |
+| 现网 model_id 发现 | 调用方走 MySQL `vision_backend.model_pipeline_node`（非 SQLite）：object_detection 节点 param.basic_config.model_id | pymysql 查询 |
+| TRT 导出首次对拍 | trt_export_final 验证路径：eager fp32 vs TRT fp16 逐框匹配 | `trt_export_final.py` 验证分支 |

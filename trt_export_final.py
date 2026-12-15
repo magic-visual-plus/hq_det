@@ -104,6 +104,8 @@ def export_onnx(mm, H, W, out_onnx, batch=1):
             self.register_buffer("mean_", mean)
             self.register_buffer("std_", std)
         def forward(self, img):
+            if pp._channel_conversion:
+                img = img.flip(1)
             x = (img - self.mean_.to(img.device)) / self.std_.to(img.device)
             feats = self.mm_extract_feat(x)
             ds = []
@@ -118,7 +120,7 @@ def export_onnx(mm, H, W, out_onnx, batch=1):
             hi = self.mm.forward_transformer(feats, ds)
             return hi["hidden_states"], torch.stack(hi["references"])
 
-    w = Wrapper().eval().cuda()
+    w = Wrapper().eval()
     w.mm = mm
     w.mm_extract_feat = mm.extract_feat  # plain attr; called inside forward
     dev = next(mm.parameters()).device
@@ -201,7 +203,8 @@ def verify_e2e(model, mm, plan_path, H, W, sample_img=None, conf=0.3):
         im = (np.random.rand(H, W, 3) * 255).astype(np.uint8)
     img_t = torch.permute(torch.from_numpy(im), (2, 0, 1)).contiguous().float().unsqueeze(0).cuda()
     with torch.no_grad():
-        x = (img_t - mean) / std
+        raw = img_t.flip(1) if pp._channel_conversion else img_t
+        x = (raw - mean) / std
         feats = mm.extract_feat(x)
         ds = make_ds()
         hi = mm.forward_transformer(feats, ds)

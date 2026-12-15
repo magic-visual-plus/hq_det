@@ -127,66 +127,110 @@ def coco_sample(src_path, dst_path, max_size=-1, only_positive=False, max_num=-1
         pass
     pass
 
+def _tar_index(tar):
+    """Map basename -> member, built once per archive.
+
+    A linear scan per lookup would be O(images x members), which is minutes of
+    CPU on a 96k-member archive. Resource forks and directories are skipped so a
+    bare basename resolves to the real file.
+    """
+    index = getattr(tar, "_hq_basename_index", None)
+    if index is not None:
+        return index
+    index = {}
+    for member in tar.getmembers():
+        if not member.isfile():
+            continue
+        parent = os.path.basename(os.path.dirname(member.name))
+        if parent.startswith("._") or os.path.basename(member.name).startswith("._"):
+            continue
+        index.setdefault(os.path.basename(member.name), member)
+    tar._hq_basename_index = index
+    return index
+
+
+def _tar_member(tar, path):
+    """Resolve a member by exact name, then by basename at any depth.
+
+    Archives built with `tar cf x.tar some_dir/` carry a top-level directory,
+    so a member written as x.tar/<name> is really some_dir/<name>.
+    """
+    try:
+        return tar.getmember(path)
+    except KeyError:
+        pass
+    member = _tar_index(tar).get(os.path.basename(path))
+    if member is None:
+        raise KeyError(f"{path} not found in archive")
+    return member
+
+
 def coco_sample_tar(src_path, dst_path, max_size=-1, only_positive=False, max_num=-1):
-    # sample function but src_path is a tar file
-    # do not extract the tar file, just read the files in the tar file
+    """Sample from a tar archive without extracting it as a whole.
+
+    The archive is streamed once: read the annotations, then pull only the
+    sampled image members. Member lookup tolerates archives that carry a
+    top-level directory (see _tar_member).
+    """
     src_annotation_file = os.path.join(src_path, "_annotations.coco.json")
     os.makedirs(dst_path, exist_ok=True)
-    with tarfile.open(src_path, "r") as tar:
-        src_coco_data = json.load(tar.extractfile(src_annotation_file))
-        pass
-    images2annotations = dict()
-    for annotation in src_coco_data["annotations"]:
-        image_id = annotation["image_id"]
-        if image_id not in images2annotations:
-            images2annotations[image_id] = []
-            pass
-        images2annotations[image_id].append(annotation)
-        pass
-
-    src_images = src_coco_data["images"]
-    random.shuffle(src_images)
 
     dst_images = []
     dst_annotations = []
-    dst_categories = src_coco_data["categories"]
-
     total_size = 0
     total_num = 0
-    for image in src_images:
-        image_id = image["id"]
-        annotations = images2annotations.get(image_id, [])
 
-        if only_positive and len(annotations) == 0:
-            continue
+    with tarfile.open(src_path, "r") as tar:
+        src_coco_data = json.load(tar.extractfile(_tar_member(tar, src_annotation_file)))
 
-        file_name = image["file_name"]
-        image_size = tar.getmember(os.path.join(src_path, file_name)).size
+        images2annotations = dict()
+        for annotation in src_coco_data["annotations"]:
+            image_id = annotation["image_id"]
+            if image_id not in images2annotations:
+                images2annotations[image_id] = []
+            images2annotations[image_id].append(annotation)
 
-        # recode image id and annotation id
-        image["id"] = len(dst_images)
-        for annotation in annotations:
-            annotation["id"] = len(dst_annotations)
-            annotation["image_id"] = image["id"]
-            dst_annotations.append(annotation)
-            pass
-        dst_images.append(image)
+        src_images = src_coco_data["images"]
+        random.shuffle(src_images)
 
-        with tar.extractfile(os.path.join(src_path, file_name)) as f:
-            with open(os.path.join(dst_path, file_name), "wb") as out_f:
-                shutil.copyfileobj(f, out_f)
-                pass
-            pass
+        dst_categories = src_coco_data["categories"]
 
-        total_size += image_size
-        total_num += 1
+        for image in src_images:
+            image_id = image["id"]
+            annotations = images2annotations.get(image_id, [])
 
-        if max_size > 0 and total_size > max_size:
-            break
+            if only_positive and len(annotations) == 0:
+                continue
 
-        if max_num > 0 and total_num >= max_num:
-            break
-        pass
+            file_name = image["file_name"]
+            try:
+                member = _tar_member(tar, os.path.join(src_path, file_name))
+            except KeyError:
+                # Annotations sometimes reference images that never made it into
+                # the archive; drop the image rather than emitting a dangling entry.
+                continue
+            image_size = member.size
+
+            # recode image id and annotation id
+            image["id"] = len(dst_images)
+            for annotation in annotations:
+                annotation["id"] = len(dst_annotations)
+                annotation["image_id"] = image["id"]
+                dst_annotations.append(annotation)
+            dst_images.append(image)
+
+            with tar.extractfile(member) as f:
+                with open(os.path.join(dst_path, os.path.basename(file_name)), "wb") as out_f:
+                    shutil.copyfileobj(f, out_f)
+
+            total_size += image_size
+            total_num += 1
+
+            if max_size > 0 and total_size > max_size:
+                break
+
+            if max_num > 0 and total_num >= max_num:
+                break
 
     dst_coco_data = {
         "images": dst_images,
@@ -197,8 +241,7 @@ def coco_sample_tar(src_path, dst_path, max_size=-1, only_positive=False, max_nu
     dst_annotation_file = os.path.join(dst_path, "_annotations.coco.json")
     with open(dst_annotation_file, "w") as f:
         json.dump(dst_coco_data, f, indent=4, ensure_ascii=False)
-        pass
-    pass
+
 
 def coco_label_align(input_file1, input_file2, output_file1=None, output_file2=None):
     with open(input_file1, 'r') as f:

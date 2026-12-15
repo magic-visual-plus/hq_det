@@ -44,7 +44,6 @@ class Engine:
         self.names = [self.engine.get_tensor_name(i) for i in range(self.engine.num_io_tensors)]
         self.out_names = [n for n in self.names
                           if self.engine.get_tensor_mode(n) == trt.TensorIOMode.OUTPUT]
-        self.stream = torch.cuda.Stream()
     def __call__(self, img_t):
         self.ctx.set_tensor_address("img", img_t.data_ptr())
         outs = {}
@@ -52,9 +51,11 @@ class Engine:
             shp = tuple(self.ctx.get_tensor_shape(n))
             outs[n] = torch.empty(shp, dtype=torch.float32, device="cuda")
             self.ctx.set_tensor_address(n, outs[n].data_ptr())
-        self.ctx.execute_async_v3(stream_handle=self.stream.cuda_stream)
-        self.stream.synchronize()
-        return outs[self.out_names[0]], outs[self.out_names[1]]
+        stream = torch.cuda.current_stream(img_t.device)
+        if not self.ctx.execute_async_v3(stream_handle=stream.cuda_stream):
+            raise RuntimeError("TensorRT execution failed")
+        stream.synchronize()
+        return outs["hidden_states"], outs["references"]
 
 class Server:
     def __init__(self, ckpt, plan_path, shape):
