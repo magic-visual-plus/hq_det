@@ -278,10 +278,10 @@ def predict_split(model: base.HQModel, img, thr, stride, shift, max_split, bgr=F
         pass
 
     total_boxes = np.concatenate(total_boxes, axis=0)
-    if len(splits) == 1:
-        # if only one splits, we should resize box to the original imgs
-        oimg = imgs[0]
-        rate = max(img.shape[0], img.shape[1]) / max(oimg.shape[0], oimg.shape[1])
+    if len(splits) == 1 and not add_global:
+        # The detector may replace entries in imgs during its own preprocessing.
+        crop = splits[0][0]
+        rate = max(img.shape[:2]) / max(crop.shape[:2])
         total_boxes *= rate
         pass
 

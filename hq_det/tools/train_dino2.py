@@ -83,6 +83,10 @@ def run(
             augment_foreground_path=augment_foreground_path,
             augment_foreground_proba=augment_foreground_proba,
             augment_force_resize=True,
+            # ms_deform_attn CUDA kernel supports neither bf16 (not implemented)
+            # nor fp16 on this business data (NaN in the matcher cost matrix);
+            # keep DINO2 training in plain fp32.
+            enable_amp=False,
         )
     )
     trainer.run()

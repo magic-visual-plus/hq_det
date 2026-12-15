@@ -47,7 +47,8 @@ def extract_boxes(input_path: str, output_path: str):
 
             c = ann["category_id"]
             subimg = img[int(y):int(y+h), int(x):int(x+w)]
-            subimg_name = f"{os.path.splitext(image['file_name'])[0]}_{aidx}_{c}.jpg"
+            image_stem = os.path.splitext(os.path.basename(image["file_name"]))[0]
+            subimg_name = f"{image_stem}_{aidx}_{c}.jpg"
             subimg_path = os.path.join(output_path, subimg_name)
             cv2.imencode('.jpg', subimg)[1].tofile(subimg_path)
             pass

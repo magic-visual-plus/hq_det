@@ -232,7 +232,7 @@ class HQTrainer:
         device: str
     ) -> Tuple[torch.Tensor, dict]:
         batch_data = torch_utils.batch_to_device(batch_data, device)
-        with torch.autocast(device_type='cuda', dtype=torch.float16, enabled=self.args.enable_amp):
+        with torch.autocast(device_type='cuda', dtype=torch.bfloat16, enabled=self.args.enable_amp):
             forward_result = model(batch_data)
             loss, info = self.compute_loss(model, batch_data, forward_result)
             # loss_dict = model(batch_data)
@@ -320,13 +320,15 @@ class HQTrainer:
         all_gts = []
 
         if self.is_master():
+            # Rank-zero validation must bypass DDP's forward buffer broadcast.
+            validation_model = self.model.module if isinstance(self.model, DDP) else self.model
             bar_val = self._create_progress_bar(
                 self.dataloader_val, 
                 f"Valid Epoch[{epoch}/{self.args.num_epoches + self.args.warmup_epochs - 1}]"
             )
             
             for i_batch, batch_data in enumerate(bar_val):
-                loss, info, preds = self.valid_step(self.model, batch_data, self.device)
+                loss, info, preds = self.valid_step(validation_model, batch_data, self.device)
                 
                 val_info = add_stats(val_info, info)
                 val_losses.append(loss.item())
@@ -340,7 +342,8 @@ class HQTrainer:
             stat = self._process_validation_results(all_preds, all_gts, self.eval_class_ids)
             pass
 
-        # distributed.barrier()
+        if isinstance(self.model, DDP):
+            distributed.barrier()
         return val_losses, val_info, stat
 
     def extract_ground_truth(self, batch_data):
@@ -479,7 +482,9 @@ class HQTrainer:
         """setup optimizer, scheduler and gradient scaler"""
         optimizer = self.build_optimizer(self.model)
         scheduler = self.build_scheduler(optimizer)
-        scaler = torch.cuda.amp.GradScaler(enabled=self.args.enable_amp)
+        # bf16 shares fp32's exponent width so no loss scaling is needed; a live
+        # GradScaler would only add useless overflow checks around every step.
+        scaler = torch.cuda.amp.GradScaler(enabled=False)
         return optimizer, scheduler, scaler
 
     def _setup_output_directories(self) -> None:
@@ -638,7 +643,9 @@ class HQTrainer:
         self.scheduler.step()
         start_time = time.time()
         
-        for i_epoch in range(self.args.num_epoches + self.args.warmup_epochs):
+        total_epochs = self.args.num_epoches + self.args.warmup_epochs
+
+        for i_epoch in range(total_epochs):
             epoch_start_time = time.time()
             
             # Training process
@@ -646,9 +653,20 @@ class HQTrainer:
             train_time = time.time() - epoch_start_time
             train_time_formatted = self._format_time(train_time)
             
+            epoch = i_epoch + 1
+            switch_epoch = 50
+            if epoch <= switch_epoch:
+                scheduled_val = epoch % 10 == 0
+            else:
+                scheduled_val = (epoch - switch_epoch) % 2 == 0
+
+            should_validate = epoch in (1, total_epochs) or scheduled_val
             # Validation process
             val_start_time = time.time()
-            val_losses, val_info, stat = self.valid_epoch(i_epoch)
+            if should_validate:
+                val_losses, val_info, stat = self.valid_epoch(i_epoch)
+            else:
+                val_losses, val_info, stat = [], {}, {}
             val_time = time.time() - val_start_time
             val_time_formatted = self._format_time(val_time)
             
