@@ -10,7 +10,7 @@ from typing import List
 from ... import torch_utils
 import os
 import copy
-from hq_det.models.dino2.layers import ResizeResNet, ResizeSwinTransformer
+from hq_det.models.dino2.layers import ResizeResNet, ResizeSwinTransformer,ClassWeightFocalLoss
 
 
 class HQDINO(HQModel):
@@ -55,7 +55,9 @@ class HQDINO(HQModel):
             self.model_config['backbone'].type is ResizeSwinTransformer:
             self.model_config['backbone']['image_size'] = self.image_size
             pass
-        self.model = MODELS.build(copy.deepcopy(self.model_config))
+        build_config = copy.deepcopy(self.model_config)
+        self._apply_class_weight(build_config,kwargs.get("augment_class_weight"))
+        self.model = MODELS.build(build_config)
         self.load_model(kwargs['model'])
         self.device = torch.device('cpu')
         pass
@@ -78,6 +80,50 @@ class HQDINO(HQModel):
                 loss_cfg['gamma_pos'] = params['focal_loss_gamma_pos']
             if params.get('focal_loss_gamma_neg') is not None:
                 loss_cfg['gamma_neg'] = params['focal_loss_gamma_neg']
+
+    def _apply_class_weight(self, model_config, class_weight):
+        if class_weight is None:
+            return
+        name2id = {}
+        for cid, name in self.id2names.items():
+            name = name.strip()
+            if name in name2id:
+                raise ValueError(
+                    f"Duplicate class name: {name}"
+                )
+            name2id[name] = cid
+        weights = [1.0] * self.num_classes
+        for name, factor in class_weight.items():
+            if name not in name2id:
+                raise ValueError(
+                    f"Unknown class name: {name}"
+                )
+            cid = name2id[name]
+            if not 0 <= cid < self.num_classes:
+                raise ValueError(
+                    f"Invalid class ID: {cid}"
+                )
+            weights[cid] = float(factor)
+        loss_cfg = model_config["bbox_head"]["loss_cls"]
+        loss_type = loss_cfg["type"]
+        loss_name = (
+            loss_type.__name__
+            if hasattr(loss_type, "__name__")
+            else str(loss_type).split(".")[-1]
+        )
+        if loss_name != "FocalLoss":
+            raise ValueError(
+                f"Class weighting requires FocalLoss, got {loss_name}"
+            )
+        loss_cfg["type"] = ClassWeightFocalLoss
+        loss_cfg["positive_weights"] = weights
+        print("Using ClassWeightFocalLoss")
+        for name, factor in class_weight.items():
+            print(
+                f"Class: {name}, "
+                f"ID: {name2id[name]}, "
+                f"Weight: {factor}"
+            )
 
     def get_class_names(self):
         # Get the class names from the model

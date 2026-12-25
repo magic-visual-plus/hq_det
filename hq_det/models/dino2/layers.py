@@ -1,4 +1,5 @@
 from mmengine.model import BaseModule
+from mmdet.models.losses.focal_loss import FocalLoss
 
 import torch
 import torch.nn as nn
@@ -59,3 +60,83 @@ class ResizeResNet(ResNet):
         x = self.learnable_resize(x)
         # 然后再通过 SwinTransformer 的前向传播
         return super().forward(x)
+
+class ClassWeightFocalLoss(FocalLoss):
+
+    def __init__(self, positive_weights, **kwargs):
+        super().__init__(**kwargs)
+
+        if not self.use_sigmoid or self.activated:
+            raise ValueError(
+                "ClassWeightFocalLoss requires sigmoid logits."
+            )
+
+        factors = torch.tensor(
+            positive_weights,
+            dtype=torch.float32
+        )
+
+        if (
+                factors.ndim != 1
+                or factors.numel() == 0
+                or not torch.isfinite(factors).all()
+                or (factors < 0).any()
+        ):
+            raise ValueError("Invalid positive class weights.")
+
+        self.register_buffer(
+            "factors",
+            factors,
+            persistent=False
+        )
+
+        self.register_buffer(
+            "ids",
+            torch.arange(len(positive_weights)),
+            persistent=False
+        )
+
+    def forward(
+            self,
+            pred,
+            target,
+            weight=None,
+            avg_factor=None,
+            reduction_override=None
+    ):
+        if (
+                pred.ndim != 2
+                or pred.shape[1] != self.factors.numel()
+                or target.ndim != 1
+                or target.shape[0] != pred.shape[0]
+                or target.dtype != torch.long
+        ):
+            raise ValueError(
+                "Expected logits [N,C] and int64 targets [N]."
+            )
+
+        scale = torch.where(
+            target[:, None] == self.ids,
+            self.factors,
+            1.0
+        )
+
+        if weight is not None:
+            if weight.ndim == 1:
+                weight = weight[:, None]
+
+            if weight.shape not in (
+                    (pred.shape[0], 1),
+                    pred.shape
+            ):
+                raise ValueError("Invalid label weight shape.")
+
+            scale = scale * weight
+
+        return super().forward(
+            pred,
+            target,
+            weight=scale,
+            avg_factor=avg_factor,
+            reduction_override=reduction_override
+        )
