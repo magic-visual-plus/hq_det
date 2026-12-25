@@ -28,8 +28,9 @@ if __name__ == '__main__':
         gradient_update_interval=1,
         lr_backbone_mult=0.1,
         # dino_config_name=None, # swinLarge: dino-5scale_swin-l_8xb2-12e_coco.py, default: dino_4scale_r50_8xb2_12e_coco.py
-        dino_config_name='dino_4scale_swin-t_8xb2_12e_resize.py',
-        augment_color_sensitive=False,
+        dino_config_name='dino_4scale_swin-t_8xb2_12e_resize_q1500.py',
+        augment_class_weight=None,
+        #augment_class_weight={"划伤-重度": 1.5, "毛刺-重度": 1.5, "缩松-重度": 1.5, "划伤-轻度": 0.5, "毛刺-轻度": 0.5,"缩松-轻度": 0.5, "干扰物": 0.5, "红标签": 0.5, "脏污": 0.5, },
         # augment_split_size=2560,
         # augment_split_proba=0.5,
         # augment_foreground_path=sys.argv[3],

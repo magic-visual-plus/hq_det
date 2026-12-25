@@ -34,7 +34,6 @@ class Dino2Trainer(HQTrainer):
         return transforms
 
 
-
 def run(
         output_path, num_epoches, lr0, load_checkpoint, dataset_provider="roboflow", data_path="", 
         data_path_list=[], data_path_weight_list=[], data_path_valid="", eval_class_names=None, batch_size=4, image_size=1024,
@@ -43,12 +42,12 @@ def run(
         augment_foreground_proba=0.8,
         dino_config_name=None,
         focal_loss_alpha=None, focal_loss_gamma=None,
-        focal_loss_gamma_pos=None, focal_loss_gamma_neg=None,
+        focal_loss_gamma_pos=None, focal_loss_gamma_neg=None,augment_class_weight=None,
     ):
     model_argument = {"model": load_checkpoint, "image_size": image_size}
     if dino_config_name:
         model_argument["config_name"] = dino_config_name
-    for key in ('focal_loss_alpha', 'focal_loss_gamma', 'focal_loss_gamma_pos', 'focal_loss_gamma_neg'):
+    for key in ('focal_loss_alpha', 'focal_loss_gamma', 'focal_loss_gamma_pos', 'focal_loss_gamma_neg','augment_class_weight'):
         if locals()[key] is not None:
             model_argument[key] = locals()[key]
             pass

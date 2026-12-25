@@ -10,7 +10,7 @@ from typing import List
 from ... import torch_utils
 import os
 import copy
-from hq_det.models.dino2.layers import ResizeResNet, ResizeSwinTransformer
+from hq_det.models.dino2.layers import ResizeResNet, ResizeSwinTransformer,ClassWeightFocalLoss
 
 
 class HQDINO(HQModel):
@@ -55,8 +55,20 @@ class HQDINO(HQModel):
             self.model_config['backbone'].type is ResizeSwinTransformer:
             self.model_config['backbone']['image_size'] = self.image_size
             pass
-        self.model = MODELS.build(copy.deepcopy(self.model_config))
+        build_config = copy.deepcopy(self.model_config)
+        loss_cfg = build_config["bbox_head"]["loss_cls"]
+        if loss_cfg["type"] is ClassWeightFocalLoss:
+            weights = kwargs.get("augment_class_weight") or {}
+            name2id = {v.strip(): k for k, v in self.id2names.items()}
+            positive_weights = [1.0] * self.num_classes
+            for name, weight in weights.items():
+                positive_weights[name2id[name]] = weight
+            loss_cfg["positive_weights"] = positive_weights
+        self.model = MODELS.build(build_config)
         self.load_model(kwargs['model'])
+        loss_cls = self.model.bbox_head.loss_cls
+        print("Loss type:", type(loss_cls))
+        print("Class weights:", kwargs.get("augment_class_weight"))
         self.device = torch.device('cpu')
         pass
 
