@@ -19,7 +19,7 @@ from mmdet.models.losses.iou_loss import GIoULoss
 from mmdet.models.losses.smooth_l1_loss import L1Loss
 from mmdet.models.task_modules import (BBoxL1Cost, FocalLossCost,
                                        HungarianAssigner, IoUCost)
-from hq_det.models.dino2.layers import ResizeSwinTransformer
+from hq_det.models.dino2.layers import ResizeSwinTransformer,ClassWeightFocalLoss
 
 
 model = dict(
@@ -89,7 +89,7 @@ model = dict(
         num_classes=80,
         sync_cls_avg_factor=True,
         loss_cls=dict(
-            type='FocalLoss',
+            type=ClassWeightFocalLoss,
             use_sigmoid=True,
             gamma=2.0,
             alpha=0.25,
